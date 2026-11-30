@@ -1,7 +1,7 @@
-from swarm_rescue.solutions.my_drone_random import MyDroneRandom
+from swarm_rescue.solutions.my_great_drone import MyGreatDrone
 
 
-class MyDroneEval(MyDroneRandom):
+class MyDroneEval(MyGreatDrone):
     """
     Evaluation drone class that inherits from MyDroneRandom.
 

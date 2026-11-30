@@ -163,7 +163,7 @@ def test_a_map_needs_no_manual_initialization_to_be_scored():
     assert explored_map.score() > 0.0
 
 
-def test_a_map_without_drones_still_reports_its_walls():
+def test_a_thout_drones_still_reports_its_walls():
     """
     A map with no drone at all.
 
