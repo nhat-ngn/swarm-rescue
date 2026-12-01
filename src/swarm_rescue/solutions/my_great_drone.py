@@ -13,8 +13,20 @@ from swarm_rescue.simulation.drone.drone_abstract import DroneAbstract
 from swarm_rescue.simulation.utils.pose import Pose
 from swarm_rescue.solutions.grid_graph import GridGraph
 from swarm_rescue.solutions.astar import astar
+from swarm_rescue.solutions.semantic_sensor_process_1 import process_semantic_sensor
+from enum import Enum
+import heapq
 
 class MyGreatDrone(DroneAbstract):
+
+    class Activity(Enum):
+        """
+        All the states of the drone as a state machine
+        """
+        SEARCHING_WOUNDED = 1
+        GRASPING_WOUNDED = 2
+        SEARCHING_RESCUE_CENTER = 3
+        DROPPING_AT_RESCUE_CENTER = 4
 
     K: np.ndarray
     P: np.ndarray
@@ -39,6 +51,7 @@ class MyGreatDrone(DroneAbstract):
                          misc_data=misc_data,
                          display_lidar_graph=False,
                          **kwargs)
+        self.state = self.Activity.SEARCHING_WOUNDED
         I = np.identity(4)   
         delta_t = 1.0     
         self.A = np.array([[0.0, 0.0, delta_t , 0.0],
@@ -62,7 +75,7 @@ class MyGreatDrone(DroneAbstract):
         self.last_heading = self.measured_compass_angle()
         self.sigma = np.eye(4) * 10.0
         self.last_u = np.zeros(2)
-        self.Q_noise = np.diag([0.1, 0.1, 0.5, 0.5])
+        self.Q_noise = np.diag([0.1, 0.1, 1.5, 1.5])
         self.R_gps = np.eye(2) * 25.0
         self.R_vel = np.eye(2) * 1.0
         self.H_gps = np.array([
@@ -84,7 +97,6 @@ class MyGreatDrone(DroneAbstract):
     @staticmethod
     def _stop():
         return {"forward": 0.0, "lateral": 0.0, "rotation": 0.0, "grasper": 0}
-         
 
     def _kf_update(self, z, H, R):
         """
@@ -159,18 +171,10 @@ class MyGreatDrone(DroneAbstract):
         if vel is not None:
             self._kf_update(vel, self.H_vel, self.R_vel)
 
-    def control(self):
-        command: CommandsDict = {"forward": 0.0,
-                                "lateral": 0.0,
-                                "rotation": 0.0,
-                                "grasper": 0}
-        self.update_state()
-        self.estimated_pose = Pose(np.asarray(self.x_hat[:2]), self.last_heading)
-        self.grid.update_grid(pose=self.estimated_pose)
-        command = self.explore()
-        return command
+
 
     def astar_lookahead(self, target):
+        # target is in grid coordinates
         k = 5
         graph = GridGraph(self.grid)
         start = self.grid._conv_world_to_grid(float(self.x_hat[0]), float(self.x_hat[1]))
@@ -178,6 +182,8 @@ class MyGreatDrone(DroneAbstract):
             max(0, min(start[0], self.grid.x_max_grid - 1)),
             max(0, min(start[1], self.grid.y_max_grid - 1)),
         )
+        graph.blocked[start] = False
+        graph.blocked[target] = False
         came_from = astar(target, start, graph)
         if came_from is None:
             return None
@@ -215,5 +221,88 @@ class MyGreatDrone(DroneAbstract):
         if waypoint is None:
             return self._stop()
         return self.go_to(waypoint)
+
+
+    def wounded_target(self):
+        wounded_q = process_semantic_sensor(self, self.semantic_values())[0]
+        nearest = heapq.heappop(wounded_q)
+        (pos_x, pos_y) = nearest[1]
+        grid_pos = self.grid._conv_world_to_grid(pos_x, pos_y)
+        return grid_pos
+
+    def rescue_center_target(self):
+        return process_semantic_sensor(self, self.semantic_values())[1]
+
+    def drop(self):
+        command: CommandsDict = {"forward": 0.0,
+                                "lateral": 0.0,
+                                "rotation": 0.0,
+                                "grasper": 0}
+        if self.state is self.Activity.SEARCHING_RESCUE_CENTER and process_semantic_sensor(self, self.semantic_values())[2]:
+            command["forward"] = 0.0
+            command["rotation"] = -1.0
+        return command
+
+
+    def control(self) -> CommandsDict:
+        command: CommandsDict = {"forward": 0.0,
+                                 "lateral": 0.0,
+                                 "rotation": 0.0,
+                                 "grasper": 0}
+        #############
+        # TRANSITIONS OF THE STATE MACHINE
+        #############
+        found_wounded = len(self.wounded_target) > 0
+
+        if self.state is self.Activity.SEARCHING_WOUNDED and found_wounded:
+            self.state = self.Activity.GRASPING_WOUNDED
+
+        elif (self.state is self.Activity.GRASPING_WOUNDED and
+              self.grasper.grasped_wounded_persons):
+            self.state = self.Activity.SEARCHING_RESCUE_CENTER
+
+        elif (self.state is self.Activity.GRASPING_WOUNDED and
+              not found_wounded):
+            self.state = self.Activity.SEARCHING_WOUNDED
+
+        elif (self.state is self.Activity.SEARCHING_RESCUE_CENTER):
+            self.state = self.Activity.DROPPING_AT_RESCUE_CENTER
+
+        elif (self.state is self.Activity.DROPPING_AT_RESCUE_CENTER and
+              not self.grasper.grasped_wounded_persons):
+            self.state = self.Activity.SEARCHING_WOUNDED
+
+        elif (self.state is self.Activity.DROPPING_AT_RESCUE_CENTER):
+            self.state = self.Activity.SEARCHING_RESCUE_CENTER
+
+        ##########
+        # COMMANDS FOR EACH STATE
+        # Searching randomly, but when a rescue center or wounded person is
+        # detected, we use a special command
+        ##########
+        if self.state is self.Activity.SEARCHING_WOUNDED:
+            command = self.go_to(self.explore())
+            command["grasper"] = 0
+
+        elif self.state is self.Activity.GRASPING_WOUNDED:
+            command = self.dr()
+            command["grasper"] = 1
+
+        elif self.state is self.Activity.SEARCHING_RESCUE_CENTER:
+            command = self.control_random()
+            command["grasper"] = 1
+
+        elif self.state is self.Activity.DROPPING_AT_RESCUE_CENTER:
+            command = command_semantic
+            command["grasper"] = 1
+        command: CommandsDict = {"forward": 0.0,
+                                "lateral": 0.0,
+                                "rotation": 0.0,
+                                "grasper": 0}
+        self.update_state()
+        self.estimated_pose = Pose(np.asarray(self.x_hat[:2]), self.last_heading)
+        self.grid.update_grid(pose=self.estimated_pose)
+        command = self.explore()
+        return command
 
     

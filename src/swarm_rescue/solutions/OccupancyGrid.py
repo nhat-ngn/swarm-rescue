@@ -35,7 +35,7 @@ class OccupancyGrid(Grid):
                                    + 0.5)
 
         self.grid = np.zeros((self.x_max_grid, self.y_max_grid))
-        self.blocked = binary_dilation(self.grid > 0.5, iterations=2)
+        self.blocked = binary_dilation(self.grid > 0.5, iterations=3)
 
     def update_grid(self, pose: Pose):
         """
@@ -43,7 +43,7 @@ class OccupancyGrid(Grid):
         lidar: lidar data
         pose: corrected pose in world coordinates
         """
-        EVERY_N = 3 # downsampling factor
+        EVERY_N = 2 # downsampling factor
         LIDAR_DIST_CLIP = 40.0
         EMPTY_ZONE_VALUE = -0.602
         OBSTACLE_ZONE_VALUE = 2.0
