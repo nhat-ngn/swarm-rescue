@@ -23,10 +23,11 @@ class MyGreatDrone(DroneAbstract):
         """
         All the states of the drone as a state machine
         """
+
         SEARCHING_WOUNDED = 1
         GRASPING_WOUNDED = 2
         SEARCHING_RESCUE_CENTER = 3
-        DROPPING_AT_RESCUE_CENTER = 4
+        DROPPING_AT_RESCUE_CENTER = 4 
 
     K: np.ndarray
     P: np.ndarray
@@ -233,15 +234,11 @@ class MyGreatDrone(DroneAbstract):
     def rescue_center_target(self):
         return process_semantic_sensor(self, self.semantic_values())[1]
 
-    def drop(self):
-        command: CommandsDict = {"forward": 0.0,
-                                "lateral": 0.0,
-                                "rotation": 0.0,
-                                "grasper": 0}
-        if self.state is self.Activity.SEARCHING_RESCUE_CENTER and process_semantic_sensor(self, self.semantic_values())[2]:
-            command["forward"] = 0.0
-            command["rotation"] = -1.0
-        return command
+    def drop(self) -> CommandsDict:
+        return {"forward": 0.0, 
+                "lateral": 0.0, 
+                "rotation": -1.0, 
+                "grasper": 1}
 
 
     def control(self) -> CommandsDict:
@@ -252,7 +249,12 @@ class MyGreatDrone(DroneAbstract):
         #############
         # TRANSITIONS OF THE STATE MACHINE
         #############
-        found_wounded = len(self.wounded_target) > 0
+        
+        self.update_state()
+        self.estimated_pose = Pose(np.asarray(self.x_hat[:2]), self.last_heading)
+        self.grid.update_grid(pose=self.estimated_pose)
+        wounded, rescue_center_target, found_rescue_center, is_near  = process_semantic_sensor(self, self.semantic_values())
+        found_wounded = len(wounded) > 0
 
         if self.state is self.Activity.SEARCHING_WOUNDED and found_wounded:
             self.state = self.Activity.GRASPING_WOUNDED
@@ -265,14 +267,13 @@ class MyGreatDrone(DroneAbstract):
               not found_wounded):
             self.state = self.Activity.SEARCHING_WOUNDED
 
-        elif (self.state is self.Activity.SEARCHING_RESCUE_CENTER):
+        elif self.state is self.Activity.SEARCHING_RESCUE_CENTER and found_rescue_center and is_near:
             self.state = self.Activity.DROPPING_AT_RESCUE_CENTER
 
-        elif (self.state is self.Activity.DROPPING_AT_RESCUE_CENTER and
-              not self.grasper.grasped_wounded_persons):
+        elif self.state is self.Activity.DROPPING_AT_RESCUE_CENTER and not self.grasper.grasped_wounded_persons:
             self.state = self.Activity.SEARCHING_WOUNDED
 
-        elif (self.state is self.Activity.DROPPING_AT_RESCUE_CENTER):
+        elif self.state is self.Activity.DROPPING_AT_RESCUE_CENTER and not is_near:
             self.state = self.Activity.SEARCHING_RESCUE_CENTER
 
         ##########
@@ -281,28 +282,20 @@ class MyGreatDrone(DroneAbstract):
         # detected, we use a special command
         ##########
         if self.state is self.Activity.SEARCHING_WOUNDED:
-            command = self.go_to(self.explore())
+            command = self.explore()
             command["grasper"] = 0
 
         elif self.state is self.Activity.GRASPING_WOUNDED:
-            command = self.dr()
+            command = self.go_to(self.astar_lookahead(self.wounded_target()))
             command["grasper"] = 1
 
         elif self.state is self.Activity.SEARCHING_RESCUE_CENTER:
-            command = self.control_random()
+            command = self.go_to(self.astar_lookahead(self.rescue_center_target()))
             command["grasper"] = 1
 
         elif self.state is self.Activity.DROPPING_AT_RESCUE_CENTER:
-            command = command_semantic
-            command["grasper"] = 1
-        command: CommandsDict = {"forward": 0.0,
-                                "lateral": 0.0,
-                                "rotation": 0.0,
-                                "grasper": 0}
-        self.update_state()
-        self.estimated_pose = Pose(np.asarray(self.x_hat[:2]), self.last_heading)
-        self.grid.update_grid(pose=self.estimated_pose)
-        command = self.explore()
+            command = self.drop()
+
         return command
 
     

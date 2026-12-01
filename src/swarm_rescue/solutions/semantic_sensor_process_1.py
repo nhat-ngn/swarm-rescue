@@ -34,6 +34,7 @@ def process_semantic_sensor(drone:MyGreatDrone, detection_semantic) -> Tuple[Lis
     wounded = []
     heapq.heapify(wounded)
     found_wounded = False
+    best_angle = 0
     if detection_semantic is not None:
         for data in detection_semantic:
             # If the wounded person detected is held by nobody
@@ -48,15 +49,15 @@ def process_semantic_sensor(drone:MyGreatDrone, detection_semantic) -> Tuple[Lis
                 heapq.heappush(wounded, (v, (pos_x, pos_y)))
 
     found_rescue_center = False
-    is_near = False
     angles_list = []
+    is_near = False
     if detection_semantic is not None:
         for data in detection_semantic:
             if (data.entity_type ==
                     DroneSemanticSensor.TypeEntity.RESCUE_CENTER):
                 found_rescue_center = True
                 angles_list.append(data.angle)
-                is_near = (data.distance < 30)
+                is_near = (data.distance < 30) or is_near
 
         if found_rescue_center:
             best_angle = circular_mean(np.array(angles_list))
@@ -90,23 +91,6 @@ def process_semantic_sensor(drone:MyGreatDrone, detection_semantic) -> Tuple[Lis
     else:
         gx, gy = free_cells[farthest_idx]
         target_tile = (int(gx), int(gy))
-
-    if found_rescue_center or found_wounded:
-        # simple P controller
-        # The robot will turn until best_angle is 0
-        kp = 2.0
-        a = kp * best_angle
-        a = min(a, 1.0)
-        a = max(a, -1.0)
-        command["rotation"] = a * angular_vel_controller_max
-
-        # reduce speed if we need to turn a lot
-        if abs(a) == 1:
-            command["forward"] = 0.2
-
-    if found_rescue_center and is_near:
-        command["forward"] = 0.0
-        command["rotation"] = -1.0
     
-    return wounded, target_tile, command
+    return wounded, target_tile, found_rescue_center, is_near
 
