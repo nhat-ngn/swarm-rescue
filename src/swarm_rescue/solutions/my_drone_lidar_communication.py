@@ -9,6 +9,9 @@ from swarm_rescue.simulation.utils.misc_data import MiscData
 from swarm_rescue.simulation.utils.utils import normalize_angle, sign
 from swarm_rescue.simulation.drone.controller import CommandsDict
 
+
+
+
 class MyDroneLidarCommunication(DroneAbstract):
     """
     Drone controller using lidar and communication for swarm-like behavior.

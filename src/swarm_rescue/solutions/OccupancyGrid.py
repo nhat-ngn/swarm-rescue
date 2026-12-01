@@ -4,24 +4,18 @@ import sys
 from typing import Type
 
 import numpy as np
+from scipy.ndimage import binary_dilation
 
 
 from swarm_rescue.simulation.utils.constants import MAX_RANGE_LIDAR_SENSOR
 from swarm_rescue.simulation.utils.grid import Grid
 from swarm_rescue.simulation.utils.pose import Pose
 
-
 class OccupancyGrid(Grid):
     """Simple occupancy grid"""
 
     # Display parameters.
     # The whole map is 139 x 94 cells, which is too small to read on screen, so
-    # the overview is upscaled by OVERVIEW_PIXELS_PER_CELL.
-    OVERVIEW_PIXELS_PER_CELL: int = 2
-    # The zoomed window is centered on the drone and shows ZOOM_CELLS cells,
-    # i.e. ZOOM_CELLS * resolution meters across.
-    # ZOOM_CELLS: int = 40
-    # ZOOM_PIXELS_PER_CELL: int = 8
 
     def __init__(self,
                  size_area_world,
@@ -41,10 +35,7 @@ class OccupancyGrid(Grid):
                                    + 0.5)
 
         self.grid = np.zeros((self.x_max_grid, self.y_max_grid))
-        # self.zoomed_grid = np.zeros((self.ZOOM_CELLS, self.ZOOM_CELLS))
-        # Grid coordinates of the top-left cell of `zoomed_grid`, needed by
-        # `display()` to place the drone marker inside the cropped window.
-        # self.zoomed_origin = (0, 0)
+        self.blocked = binary_dilation(self.grid > 0.5, iterations=2)
 
     def update_grid(self, pose: Pose):
         """
@@ -52,7 +43,7 @@ class OccupancyGrid(Grid):
         lidar: lidar data
         pose: corrected pose in world coordinates
         """
-        EVERY_N = 3
+        EVERY_N = 3 # downsampling factor
         LIDAR_DIST_CLIP = 40.0
         EMPTY_ZONE_VALUE = -0.602
         OBSTACLE_ZONE_VALUE = 2.0
@@ -60,11 +51,16 @@ class OccupancyGrid(Grid):
         THRESHOLD_MIN = -40
         THRESHOLD_MAX = 40
 
-        lidar_dist = self.lidar.get_sensor_values()[::EVERY_N].copy()
+        values = self.lidar.get_sensor_values()
+        if values is None:
+            return
+        lidar_dist = values[::EVERY_N].copy()
+        # 1/EVERY_N downsampling
         lidar_angles = self.lidar.ray_angles[::EVERY_N].copy()
 
         # Compute cos and sin of the absolute angle of the lidar
-        cos_rays = np.cos(lidar_angles + pose.orientation)
+        absolute_lidar_angle = pose.orientation + lidar_angles
+        cos_rays = np.cos(absolute_lidar_angle )
         sin_rays = np.sin(lidar_angles + pose.orientation)
 
         max_range = MAX_RANGE_LIDAR_SENSOR * 0.9
@@ -87,6 +83,7 @@ class OccupancyGrid(Grid):
                                       EMPTY_ZONE_VALUE)
 
         # For obstacle zones, all values of lidar_dist are < max_range
+        # select_collision is a mask (bool array)
         select_collision = lidar_dist < max_range
 
         points_x = pose.position[0] + np.multiply(lidar_dist, cos_rays)
@@ -100,5 +97,17 @@ class OccupancyGrid(Grid):
         # the current position of the drone is free !
         self.add_points(pose.position[0], pose.position[1], FREE_ZONE_VALUE)
 
-        # threshold values
+        # threshold values, clip all values inside the grid for stability
         self.grid = np.clip(self.grid, THRESHOLD_MIN, THRESHOLD_MAX)
+        self.blocked = binary_dilation(self.grid > 0.5, iterations=2)
+    
+    def find_frontier(self):
+
+        free = (self.grid < -0.5) & (~self.blocked)
+        unknown = np.abs(self.grid) <= 0.5
+        cross = np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]], dtype=bool)
+        frontier_cells = np.argwhere(free & binary_dilation(unknown, structure=cross))
+        if len(frontier_cells) == 0:
+            frontier_cells = np.argwhere((self.grid < -0.5) & binary_dilation(unknown, structure=cross))
+        return frontier_cells
+        

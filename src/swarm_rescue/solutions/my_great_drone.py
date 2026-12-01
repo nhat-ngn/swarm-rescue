@@ -8,8 +8,11 @@ from swarm_rescue.simulation.drone.drone_abstract import DroneAbstract
 from swarm_rescue.simulation.utils.misc_data import MiscData
 from swarm_rescue.simulation.utils.utils import normalize_angle, sign
 from swarm_rescue.simulation.drone.controller import CommandsDict
-
+from swarm_rescue.solutions.OccupancyGrid import OccupancyGrid
 from swarm_rescue.simulation.drone.drone_abstract import DroneAbstract
+from swarm_rescue.simulation.utils.pose import Pose
+from swarm_rescue.solutions.grid_graph import GridGraph
+from swarm_rescue.solutions.astar import astar
 
 class MyGreatDrone(DroneAbstract):
 
@@ -71,28 +74,11 @@ class MyGreatDrone(DroneAbstract):
             [0.0, 0.0, 1.0, 0.0],
             [0.0, 0.0, 0.0, 1.0]
         ])  # shape (2, 4) -> extracts [v_x, v_y]
-        self.cell_size = 10.0
-        self.grid_width = 1366
-        self.grid_height = 768
-        self.occupancy_grid = np.full((self.grid_width, self.grid_height), 2, dtype=int)
-
-    def world_to_grid(self, x, y):
-        pos = (int(x/self.cell_size + self.grid_width/2), int(y/self.cell_size + self.grid_height/2))
-        in_bound = (0 <= pos[0] & pos[0] < self.grid_width) and (0 <= pos[1] < self.grid_height)
-        return (pos, in_bound)
-
-    def update_world_map(self) -> bool:
-        """
-        returns true if managed to update the world map
-        """
-        # x_hat is the kl-filtered pos
-        grid_pos = self.world_to_grid(self.x_hat)
-        angle = self.last_heading
-        distances = self.lidar_values()
-        ray_angles = self.lidar_rays_angles()
-        absolute = ray_angles + angle
-        if distances is None:
-            return False
+        self.estimated_pose = Pose()
+        resolution = 8
+        self.grid = OccupancyGrid(size_area_world=self.size_area,
+                                    resolution=resolution,
+                                    lidar=self.lidar())
         
 
     @staticmethod
@@ -119,7 +105,8 @@ class MyGreatDrone(DroneAbstract):
         
 
     def update_action(self, target:np.ndarray):
-        error = self.x_hat - target
+        target_state = np.array([target[0], target[1], 0.0, 0.0])
+        error = self.x_hat - target_state
         u = -self.K @ error
         self.last_u = u
 
@@ -129,29 +116,10 @@ class MyGreatDrone(DroneAbstract):
         In this egocentric approach, we define our drone as a double integrator model which means 
         v is derived from p and u is derived from v.
         """
-        heading = self.measured_compass_angle()
-        if heading is None:
-            if self.last_heading is None:
-                # could integrate angular vel
-                heading = 0.0
-            else:
-                heading = self.last_heading
-        self.last_heading = heading
-        R_psi = np.array([[np.cos(heading), np.sin(heading)],
-                            [np.sin(-heading), np.cos(heading)]])
-        gps = self.measured_gps_position()
-        vel = self.measured_velocity()
-        if self.x_hat is None:
-            p0 = gps if gps is not None else np.zeros(2)
-            v0 = vel if vel is not None else np.zeros(2)
-            self.x_hat = np.concatenate([p0, v0])
-        else:
-            self.x_hat = self.predict()
-        if gps is not None:
-            self._kf_update(gps, self.H_gps, self.R_gps)
-        if vel is not None:
-            self._kf_update(vel, self.H_vel, self.R_vel)
         self.update_action(target)
+        heading = self.last_heading
+        R_psi = np.array([[np.cos(heading), np.sin(heading)],
+                        [np.sin(-heading), np.cos(heading)]])
         next_step = self.A @ self.x_hat + self.B @ self.last_u
         actions = R_psi @ next_step[2:4] / 11.4
         speed_ratio = np.linalg.norm(actions)
@@ -169,23 +137,83 @@ class MyGreatDrone(DroneAbstract):
     # For assessment one no com is needed
         pass
 
-    def process_lidar_sensor(self, lidar_sensor) -> Tuple[Dict[str, float], bool]:
-        """
-        Args:
-            lidar_sensor: the lidar object
-        
-        Returns:
-            Tuple[Dict[str, float], bool]: the command and collision status
-        """
-        command = {"forward": 1.0,
-                   "lateral": 0.0,
-                   "rotation": 0.0}
-        values = lidar_sensor.get_sensor_values()
-
-        if values is None:
-            return command, False
-
-        ray_angles = lidar_sensor.ray_angles
-        size = lidar_sensor.resolution
+    def update_state(self):
+        heading = self.measured_compass_angle()
+        if heading is None:
+            if self.last_heading is None:
+                # could integrate angular vel
+                heading = 0.0
+            else:
+                heading = self.last_heading
+        self.last_heading = heading
+        gps = self.measured_gps_position()
+        vel = self.measured_velocity()
+        if self.x_hat is None:
+            p0 = gps if gps is not None else np.zeros(2)
+            v0 = vel if vel is not None else np.zeros(2)
+            self.x_hat = np.concatenate([p0, v0])
+        else:
+            self.x_hat = self.predict()
+        if gps is not None:
+            self._kf_update(gps, self.H_gps, self.R_gps)
+        if vel is not None:
+            self._kf_update(vel, self.H_vel, self.R_vel)
 
     def control(self):
+        command: CommandsDict = {"forward": 0.0,
+                                "lateral": 0.0,
+                                "rotation": 0.0,
+                                "grasper": 0}
+        self.update_state()
+        self.estimated_pose = Pose(np.asarray(self.x_hat[:2]), self.last_heading)
+        self.grid.update_grid(pose=self.estimated_pose)
+        command = self.explore()
+        return command
+
+    def astar_lookahead(self, target):
+        k = 5
+        graph = GridGraph(self.grid)
+        start = self.grid._conv_world_to_grid(float(self.x_hat[0]), float(self.x_hat[1]))
+        start = (
+            max(0, min(start[0], self.grid.x_max_grid - 1)),
+            max(0, min(start[1], self.grid.y_max_grid - 1)),
+        )
+        came_from = astar(target, start, graph)
+        if came_from is None:
+            return None
+        current = target
+        waypath = [current]
+        while current != start:
+            parent = came_from[current]
+            waypath.append(parent)
+            current = parent
+        waypath = waypath[::-1]
+        # shape = (p_0 = start, p_1,...,p_f = target)
+        gx, gy = np.array(waypath).T
+        world_waypath = np.column_stack(self.grid._conv_grid_to_world(gx, gy))
+        distances = np.linalg.norm(np.array(world_waypath) - np.array(self.x_hat[:2]), axis=1)
+        closest_idx = np.argmin(distances)
+        j = min(closest_idx + k, len(waypath)-1)
+        return world_waypath[j]
+
+    def closest(self, l):
+        # convert l to world coordinate
+        lx, ly = np.array(l).T
+        world_l = np.column_stack(self.grid._conv_grid_to_world(lx, ly))
+        distances = np.linalg.norm(world_l - np.array(self.x_hat[:2]), axis=1)
+        closest_idx = np.argmin(distances)
+        # end of closest():
+        gx, gy = l[closest_idx]
+        return (int(gx), int(gy))
+
+    def explore(self):
+        frontiers = self.grid.find_frontier()
+        if len(frontiers) == 0:
+            return self._stop()
+        candidate_frontier = self.closest(frontiers)
+        waypoint = self.astar_lookahead(candidate_frontier)
+        if waypoint is None:
+            return self._stop()
+        return self.go_to(waypoint)
+
+    
