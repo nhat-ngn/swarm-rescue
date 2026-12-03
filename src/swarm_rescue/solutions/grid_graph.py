@@ -12,7 +12,7 @@ directions = {
 class GridGraph():
 
     def __init__(self, grid: Grid):
-        self.blocked = binary_dilation(grid.grid > 0.5, iterations=2)
+        self.blocked = grid.blocked.copy() if hasattr(grid, "blocked") else binary_dilation(grid.grid > 0.5, iterations=3)
         self.grid = grid.grid # shape (grid.x_max_grid, grid.y_max_grid)
 
     def neighbors(self, node) -> list[tuple[np.ndarray, float]]:

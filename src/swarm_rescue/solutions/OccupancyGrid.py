@@ -99,7 +99,7 @@ class OccupancyGrid(Grid):
 
         # threshold values, clip all values inside the grid for stability
         self.grid = np.clip(self.grid, THRESHOLD_MIN, THRESHOLD_MAX)
-        self.blocked = binary_dilation(self.grid > 0.5, iterations=2)
+        self.blocked = binary_dilation(self.grid > 0.5, iterations=3)
     
     def find_frontier(self):
 
